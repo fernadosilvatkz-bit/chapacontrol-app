@@ -2,7 +2,7 @@
 <html lang="pt-BR">
 <head>
 <!--
-  ChapaControl v124-consolidada12 (Artmetal) · arquivo único HTML + Supabase
+  ChapaControl v124.1 (Artmetal) · arquivo único HTML + Supabase
   ÍNDICE (número da linha neste arquivo; ou busque por "######## MÓDULO"):
    1773  MÓDULO 01: Sincronização com Supabase
    1823  MÓDULO 02: v26.4: foto de perfil (estilo WhatsApp/Netflix)
@@ -72,7 +72,7 @@
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-192.png">
-<title>ChapaControl v124-consolidada12 · Artmetal</title>
+<title>ChapaControl v124.1 · Artmetal</title>
 <!-- v119 · organização do código (auditoria Maze): índice corrigido, comentários desatualizados, código morto removido, helpers $/esc unificados, sem mudar comportamento (README-v119.md) -->
 <!-- v118 · LGPD: exportar os próprios dados (MÓDULO 50); chat apaga de verdade (autor ou master); troca de senha invalida as outras sessões; rate limit de login é só painel (README-v118.md); rate limit conferido no painel 2026-12-10 (nada a mudar); troca de senha pelo admin validada 2026-12-10 — já invalida sessões, sem mudança na função -->
 <!-- v122 · security pass do red team (MÓDULO 52): MFA fail-closed pré-acesso, fila com dono, validação de backup, fotos fail-closed, CSP + frame-buster, limites, must_change e email-proprio com senha (README-v122.md); servidor em sql/painel-v122.sql -->
@@ -2013,18 +2013,58 @@ ui();
 await startSync();
 if(CUR.must)abrirSenha(true);
 return true}
+/* v124.1: link de recuperação sem sessão — tenta a troca explícita do ?code=
+   (retaguarda: a troca automática do cliente já roda na inicialização; se ela já
+   trocou, o code foi consumido e esta chamada falha — aí basta existir sessão).
+   Sem sessão nenhuma, mostra o erro em vez do login silencioso. Retorna "ok"
+   (há sessão/recuperação) ou "erro" (mensagem mostrada). Nunca lança exceção. */
+async function tratarLinkRecuperacao(rc){
+ try{
+  if(rc&&rc.code){
+   try{
+    var _rx=await SB.auth.exchangeCodeForSession(rc.code);
+    if(_rx&&!_rx.error&&_rx.data&&_rx.data.session){
+     try{var _u2=new URL(location.href);_u2.searchParams.delete("code");_u2.searchParams.delete("sb_flow_id");_u2.searchParams.delete("error");_u2.searchParams.delete("error_code");_u2.searchParams.delete("error_description");history.replaceState(null,"",_u2.pathname+_u2.search+_u2.hash)}catch(x){}
+     if(_rx.data.redirectType==="recovery"){
+      try{await entrar()}catch(x){}
+      emRecuperacao=true;/* a troca notificou PASSWORD_RECOVERY e o listener já agendou abrirSenha(true); só reponha a flag que entrar() zerou */
+      try{if(!$("dp").open)abrirSenha(true)}catch(x){}
+     }else{try{await entrar()}catch(x){}}
+     return "ok";
+    }
+   }catch(x){}
+   /* a troca falhou — pode ser code já usado pela automática: confira a sessão */
+   try{var _s2=await SB.auth.getSession();if(_s2&&_s2.data&&_s2.data.session){try{var _u3=new URL(location.href);_u3.searchParams.delete("code");_u3.searchParams.delete("sb_flow_id");history.replaceState(null,"",_u3.pathname+_u3.search+_u3.hash)}catch(x){}return "ok"}}catch(x){}
+  }
+  try{history.replaceState(null,"",location.pathname)}catch(x){}
+  badge("Link inválido","er");
+  showLogin("Link de recuperação inválido ou expirado. Peça outro link por e-mail.");
+  return "erro";
+ }catch(x){
+  try{history.replaceState(null,"",location.pathname)}catch(x){}
+  try{badge("Link inválido","er");showLogin("Link de recuperação inválido ou expirado. Peça outro link por e-mail.")}catch(e){}
+  return "erro";
+ }
+}
 async function initSync(){
 if(window.CC_TESTE){$("lgn").hidden=true;badge("Modo de teste","w");return}
 if(!cfgOk()){$("lgn").hidden=true;badge("Só neste aparelho","w");return}
 if(!window.supabase){$("l_e").textContent="Sem conexão com a internet. Tentando de novo em 15 segundos, sem recarregar a página…";badge("Sem conexão","er");setTimeout(function(){initSync()},15000);return}/* v109: sem loop de reload; tenta de novo sozinho */
-SB=window.supabase.createClient(SUPABASE_URL,SUPABASE_KEY);
+SB=window.supabase.createClient(SUPABASE_URL,SUPABASE_KEY,{auth:{flowType:"pkce"}});/* v124.1: recuperação PKCE — o link traz ?code= na query (sobrevive ao app de e-mail) e o cliente troca o código sozinho na inicialização (detectSessionInUrl) disparando PASSWORD_RECOVERY. */
 SB.auth.onAuthStateChange(function(ev){if(ev==="SIGNED_OUT"&&CUR&&!SAINDO)setTimeout(function(){sair("Sua conta foi aberta em outro aparelho. Você foi desconectado aqui.")},0);if(ev==="PASSWORD_RECOVERY"){emRecuperacao=true;try{history.replaceState(null,"",location.pathname+location.search)}catch(x){console.error("[LOGIN] tela de login: mostrar ocultar · initSync · SB.",x)}setTimeout(function(){try{abrirSenha(true)}catch(x){console.error("[LOGIN] tela de login: mostrar ocultar · initSync · SB.",x)}},300)}});/* v109: link de recuperação de senha abre a troca obrigatória */
 document.addEventListener("visibilitychange",function(){if(!document.hidden)tick()});
 window.addEventListener("online",tick);
 $("l_e").textContent="Verificando acesso…";
+/* v124.1 (recuperação PKCE): capture o estado do link ANTES do getSession(),
+   porque a inicialização do cliente pode trocar o ?code= sozinha e limpar a
+   URL. _rc.code: link PKCE; _rc.erro: error= na query ou no hash (ex.:
+   access_denied/otp_expired); _rc.recHash: hash com type=recovery. */
+var _rc=null;
+try{var _uq=new URLSearchParams(location.search);var _uh=new URLSearchParams((location.hash||"").replace(/^#/,""));_rc={code:_uq.get("code")||"",erro:_uq.get("error")||_uh.get("error")||"",recHash:/type=(recovery|magiclink)/.test(location.hash||"")}}catch(x){_rc=null}
 try{
 var s=await SB.auth.getSession();
-if(s.data&&s.data.session){await entrar();var _h=location.hash||"";if(/type=(recovery|magiclink)/.test(_h)){try{history.replaceState(null,"",location.pathname+location.search)}catch(x){console.error("[LOGIN] tela de login: mostrar ocultar · initSync · SB.",x)}}/* v124 RT1 (A-2026-01): o hash NUNCA liga emRecuperacao — só o evento PASSWORD_RECOVERY (sessão de recuperação confirmada pelo Supabase) pode ligar a flag; hash forjado numa sessão ativa não abre a troca sem senha atual. */}else{badge("Faça login","w");showLogin("")}
+if(s.data&&s.data.session){await entrar();var _h=location.hash||"";if(/type=(recovery|magiclink)/.test(_h)){try{history.replaceState(null,"",location.pathname+location.search)}catch(x){console.error("[LOGIN] tela de login: mostrar ocultar · initSync · SB.",x)}}/* v124 RT1 (A-2026-01): o hash NUNCA liga emRecuperacao — só o evento PASSWORD_RECOVERY (sessão de recuperação confirmada pelo Supabase) pode ligar a flag; hash forjado numa sessão ativa não abre a troca sem senha atual. */}else if(_rc&&(_rc.code||_rc.erro||_rc.recHash)){await tratarLinkRecuperacao(_rc)}
+else{badge("Faça login","w");showLogin("")}
 }catch(e){badge("Sem conexão","er");showLogin("Sem conexão. Verifique a internet e tente entrar de novo.")}}
 </script>
 <script>
@@ -10696,6 +10736,65 @@ async function rodarSuiteV123_1(){
  });
 }
 
+async function rodarSuiteV124_1(){
+ await caso("Recuperação v124.1: cliente Supabase criado com flowType pkce",async function(){
+   var all="";document.querySelectorAll("script").forEach(function(s){all+=s.textContent||""});
+   var i=all.indexOf('createClient(SUPABASE_URL,SUPABASE_KEY,{auth:{flowType:"pkce"}})');
+   return esperado(i>-1,"createClient pkce="+(i>-1));
+ });
+ await caso("Recuperação v124.1: code PKCE válido abre o diálogo de troca",async function(){
+   if(typeof window.tratarLinkRecuperacao!=="function")return "tratarLinkRecuperacao não existe";
+   var SB0=SB,entrar0=entrar,em0=emRecuperacao;
+   var entrou=false;
+   SB={auth:{exchangeCodeForSession:async function(c){return{data:{session:{user:{id:"u1"}},redirectType:"recovery"},error:null}},getSession:async function(){return{data:{session:null}}}}};
+   entrar=async function(){entrou=true};
+   try{
+     emRecuperacao=false;forcaSenha=false;try{$("dp").close()}catch(e){}
+     var r=await window.tratarLinkRecuperacao({code:"codigo-valido",erro:"",recHash:false});
+     await W(100);
+     return esperado(r==="ok"&&entrou===true&&emRecuperacao===true&&$("dp").open===true,"r="+r+", entrou="+entrou+", flag="+emRecuperacao+", dp.open="+$("dp").open);
+   }finally{SB=SB0;entrar=entrar0;emRecuperacao=em0;forcaSenha=false;try{$("dp").close()}catch(e){}}
+ });
+ await caso("Recuperação v124.1: code inválido mostra erro e não abre o diálogo",async function(){
+   if(typeof window.tratarLinkRecuperacao!=="function")return "tratarLinkRecuperacao não existe";
+   var SB0=SB,em0=emRecuperacao;
+   SB={auth:{exchangeCodeForSession:async function(c){return{data:{session:null},error:{message:"invalid code"}}},getSession:async function(){return{data:{session:null}}}}};
+   try{
+     emRecuperacao=false;forcaSenha=false;try{$("dp").close()}catch(e){}
+     $("l_e").textContent="";
+     var r=await window.tratarLinkRecuperacao({code:"codigo-invalido",erro:"",recHash:false});
+     return esperado(r==="erro"&&$("l_e").textContent.indexOf("Link de recuperação inválido ou expirado")>-1&&$("dp").open===false&&emRecuperacao===false,"r="+r+", l_e="+$("l_e").textContent+", dp.open="+$("dp").open+", flag="+emRecuperacao);
+   }finally{SB=SB0;emRecuperacao=em0;forcaSenha=false;$("l_e").textContent="";try{$("dp").close()}catch(e){}}
+ });
+ await caso("Recuperação v124.1: hash com error= mostra erro e não abre o diálogo",async function(){
+   if(typeof window.tratarLinkRecuperacao!=="function")return "tratarLinkRecuperacao não existe";
+   var SB0=SB,em0=emRecuperacao;
+   SB={auth:{exchangeCodeForSession:async function(c){throw new Error("não devia trocar sem code")},getSession:async function(){return{data:{session:null}}}}};
+   try{
+     emRecuperacao=false;forcaSenha=false;try{$("dp").close()}catch(e){}
+     $("l_e").textContent="";
+     var r=await window.tratarLinkRecuperacao({code:"",erro:"access_denied",recHash:false});
+     return esperado(r==="erro"&&$("l_e").textContent.indexOf("Link de recuperação inválido ou expirado")>-1&&$("dp").open===false&&emRecuperacao===false,"r="+r+", l_e="+$("l_e").textContent+", dp.open="+$("dp").open+", flag="+emRecuperacao);
+   }finally{SB=SB0;emRecuperacao=em0;forcaSenha=false;$("l_e").textContent="";try{$("dp").close()}catch(e){}}
+ });
+ await caso("Recuperação v124.1: hash forjado #type=recovery NÃO abre o diálogo (RT1)",async function(){
+   if(typeof window.tratarLinkRecuperacao!=="function")return "tratarLinkRecuperacao não existe";
+   var SB0=SB,em0=emRecuperacao;
+   SB={auth:{exchangeCodeForSession:async function(c){throw new Error("não devia trocar sem code")},getSession:async function(){return{data:{session:null}}}}};
+   try{
+     emRecuperacao=false;forcaSenha=false;try{$("dp").close()}catch(e){}
+     var r=await window.tratarLinkRecuperacao({code:"",erro:"",recHash:true});
+     return esperado(r==="erro"&&$("dp").open===false&&emRecuperacao===false,"r="+r+", dp.open="+$("dp").open+", flag="+emRecuperacao);
+   }finally{SB=SB0;emRecuperacao=em0;forcaSenha=false;try{$("dp").close()}catch(e){}}
+ });
+ await caso("Recuperação v124.1: initSync chama tratarLinkRecuperacao quando há link e não há sessão",async function(){
+   var src=String(window.initSync);
+   var srcH=String(window.tratarLinkRecuperacao||"");
+   var ok=src.indexOf("tratarLinkRecuperacao(_rc)")>-1&&srcH.indexOf("exchangeCodeForSession")>-1&&srcH.indexOf("Link de recuperação inválido ou expirado")>-1;
+   return esperado(ok,"initSync chama helper="+(src.indexOf("tratarLinkRecuperacao(_rc)")>-1)+", helper troca code="+(srcH.indexOf("exchangeCodeForSession")>-1));
+ });
+}
+
 async function rodarSuiteRT1(){
  await caso("v124 RT1 A-2026-01/06: sair() e entrar() zeram emRecuperacao (fonte)",async function(){
    var all="";document.querySelectorAll("script").forEach(function(s){all+=s.textContent||""});
@@ -11036,6 +11135,7 @@ await rodarSuiteV121();
   await rodarSuiteV122();
   await rodarSuiteV123();
   await rodarSuiteV123_1();
+  await rodarSuiteV124_1();
   await rodarSuiteV123_2();
   await rodarSuiteR2();
   await rodarSuiteV124();
@@ -11049,7 +11149,7 @@ await rodarSuiteV121();
 function mostra(){var ok=R.filter(function(r){return r.ok}).length,d=document.createElement("div");d.id="tst";
  d.style.cssText="position:fixed;inset:0;z-index:2147483646;background:rgba(5,10,20,.55);display:flex;align-items:flex-start;justify-content:center;overflow:auto;padding:24px 12px";
  d.innerHTML="<div style='background:var(--card,#fff);color:var(--tx,#0e1a2b);border-radius:18px;max-width:640px;width:100%;padding:20px;box-shadow:0 20px 50px rgba(0,0,0,.4)'>"+
- "<h2 style='margin:0 0 4px'>Autoteste do ChapaControl · v124-consolidada12</h2><div class='hint' style='margin-bottom:12px'>Dados de exemplo e servidor simulado. Nada foi gravado no estoque real.</div>"+
+ "<h2 style='margin:0 0 4px'>Autoteste do ChapaControl · v124.1</h2><div class='hint' style='margin-bottom:12px'>Dados de exemplo e servidor simulado. Nada foi gravado no estoque real.</div>"+
  "<div style='font-size:22px;font-weight:800;margin-bottom:12px;color:"+(ok===R.length?"var(--ok,#0b7a4b)":"var(--wr,#b42318)")+"'>"+ok+" de "+R.length+" testes passaram</div>"+
  R.map(function(r){return"<div style='display:flex;gap:10px;align-items:flex-start;padding:8px 0;border-top:1px solid var(--bd,#e2e7ef)'><span class='tag "+(r.ok?"ok":"lo")+"' style='flex:none'>"+(r.ok?"OK":"FALHOU")+"</span><div><b>"+es(r.n)+"</b>"+(r.det?"<div class='sub2'>"+es(r.det)+"</div>":"")+"</div></div>"}).join("")+
  "<div class='da' style='margin-top:14px'><button class='btn' type='button' onclick='this.closest(\"#tst\").remove()'>Fechar</button></div></div>";
