@@ -2,7 +2,7 @@
 <html lang="pt-BR">
 <head>
 <!--
-  ChapaControl v124.1 (Artmetal) · arquivo único HTML + Supabase
+  ChapaControl v124.2 (Artmetal) · arquivo único HTML + Supabase
   ÍNDICE (número da linha neste arquivo; ou busque por "######## MÓDULO"):
    1773  MÓDULO 01: Sincronização com Supabase
    1823  MÓDULO 02: v26.4: foto de perfil (estilo WhatsApp/Netflix)
@@ -72,7 +72,7 @@
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-192.png">
-<title>ChapaControl v124.1 · Artmetal</title>
+<title>ChapaControl v124.2 · Artmetal</title>
 <!-- v119 · organização do código (auditoria Maze): índice corrigido, comentários desatualizados, código morto removido, helpers $/esc unificados, sem mudar comportamento (README-v119.md) -->
 <!-- v118 · LGPD: exportar os próprios dados (MÓDULO 50); chat apaga de verdade (autor ou master); troca de senha invalida as outras sessões; rate limit de login é só painel (README-v118.md); rate limit conferido no painel 2026-12-10 (nada a mudar); troca de senha pelo admin validada 2026-12-10 — já invalida sessões, sem mudança na função -->
 <!-- v122 · security pass do red team (MÓDULO 52): MFA fail-closed pré-acesso, fila com dono, validação de backup, fotos fail-closed, CSP + frame-buster, limites, must_change e email-proprio com senha (README-v122.md); servidor em sql/painel-v122.sql -->
@@ -1382,6 +1382,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
 <button class="btn p" type="submit" id="l_b">Entrar</button>
 <button type="button" id="l_f" class="lfg">Esqueci minha senha</button>
 <button type="button" id="l_fr" class="lfg">Receber link por e-mail</button>
+<button type="button" id="l_fc" class="lfg">Validar código do e-mail</button>
 </form></div>
 <header><div class="in">
 <div class="logo"><svg viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#0f3d6e"/><path d="M7 21l9-5 9 5-9 5z" fill="#7dbaf3"/><path d="M7 16l9-5 9 5-9 5z" fill="#fff" opacity=".9"/></svg><div><span class="brand">Artmetal</span>ChapaControl<small>Controle de chapas</small></div></div>
@@ -2050,7 +2051,7 @@ async function initSync(){
 if(window.CC_TESTE){$("lgn").hidden=true;badge("Modo de teste","w");return}
 if(!cfgOk()){$("lgn").hidden=true;badge("Só neste aparelho","w");return}
 if(!window.supabase){$("l_e").textContent="Sem conexão com a internet. Tentando de novo em 15 segundos, sem recarregar a página…";badge("Sem conexão","er");setTimeout(function(){initSync()},15000);return}/* v109: sem loop de reload; tenta de novo sozinho */
-SB=window.supabase.createClient(SUPABASE_URL,SUPABASE_KEY,{auth:{flowType:"pkce"}});/* v124.1: recuperação PKCE — o link traz ?code= na query (sobrevive ao app de e-mail) e o cliente troca o código sozinho na inicialização (detectSessionInUrl) disparando PASSWORD_RECOVERY. */
+SB=window.supabase.createClient(SUPABASE_URL,SUPABASE_KEY);/* v124.2: cliente implícito (sem PKCE) — o PKCE expirou no servidor em ~5 min no teste real (422 flow_state_expired); a recuperação agora é por código de 6 dígitos, e o link volta a ser #access_token com o fallback por hash. */
 SB.auth.onAuthStateChange(function(ev){if(ev==="SIGNED_OUT"&&CUR&&!SAINDO)setTimeout(function(){sair("Sua conta foi aberta em outro aparelho. Você foi desconectado aqui.")},0);if(ev==="PASSWORD_RECOVERY"){emRecuperacao=true;try{history.replaceState(null,"",location.pathname+location.search)}catch(x){console.error("[LOGIN] tela de login: mostrar ocultar · initSync · SB.",x)}setTimeout(function(){try{abrirSenha(true)}catch(x){console.error("[LOGIN] tela de login: mostrar ocultar · initSync · SB.",x)}},300)}});/* v109: link de recuperação de senha abre a troca obrigatória */
 document.addEventListener("visibilitychange",function(){if(!document.hidden)tick()});
 window.addEventListener("online",tick);
@@ -2123,6 +2124,31 @@ bt.disabled=false};
    e-mail de verdade. O link só chega se o administrador já tiver trocado o
    e-mail da conta no Supabase Auth por um e-mail real do usuário (ver README
    da v109). Se não chegou nada, use "Esqueci minha senha" (pedido ao admin). */
+/* v124.2: recuperação por código de 6 dígitos — o código do e-mail ({{ .Token }})
+   é verificado com verifyOtp type 'recovery'; não depende de fragmento na URL
+   (o fluxo implícito perde o #access_token em alguns apps de e-mail), de verifier
+   em localStorage nem de flow state do servidor (o PKCE expirou em ~5 min no teste
+   real: 422 flow_state_expired). Não confia no evento PASSWORD_RECOVERY (ele pode
+   disparar antes ou depois do retorno da Promise — o helper abre o diálogo ao
+   confirmar a sessão no retorno). Retorna "ok" (troca aberta) ou "erro" (mensagem
+   mostrada). Nunca lança exceção nem desloga ninguém. */
+async function validarCodigoRecuperacao(em,codigo){
+ try{
+  var cod=String(codigo||"").replace(/\D/g,"").slice(0,6);
+  if(!em||cod.length!==6){$("l_e").className="lerr";$("l_e").textContent="Digite o código de 6 dígitos que chegou no e-mail.";return "erro"}
+  var r=await SB.auth.verifyOtp({email:String(em).trim(),token:cod,type:"recovery"});
+  if(r&&!r.error&&r.data&&r.data.session){
+   emRecuperacao=true;
+   try{await entrar()}catch(x){}
+   emRecuperacao=true;/* entrar() zera a flag; repor depois (o listener PASSWORD_RECOVERY já agendou abrirSenha(true), mas o evento pode chegar antes do retorno) */
+   try{if(!$("dp").open)abrirSenha(true)}catch(x){}
+   return "ok";
+  }
+ }catch(x){}
+ $("l_e").className="lerr";$("l_e").textContent="Código inválido ou expirado. Peça outro link por e-mail.";
+ try{badge("Código inválido","er")}catch(e){}
+ return "erro";
+}
 $("l_fr").onclick=async function(){
 /* v122 (A4.1): nunca pré-preencher nem revelar o e-mail resolvido — o usuário digita o próprio e-mail. */
 var em=await window.ccPerguntar("Recuperar senha","Digite o e-mail cadastrado na sua conta (o e-mail de verdade, não o usuário):","",{tipo:"email"});
@@ -2130,9 +2156,21 @@ if(!em)return;em=em.trim();if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(em)){$("l_e").c
 if(!SB)return;var bt=$("l_fr");bt.disabled=true;$("l_e").className="lerr";$("l_e").textContent="";
 try{var r=await SB.auth.resetPasswordForEmail(em,{redirectTo:location.href.split("#")[0]});
 if(r.error)throw r.error;
-$("l_e").className="lerr lok";$("l_e").textContent="Se esse e-mail estiver cadastrado na sua conta, o link de recuperação foi enviado. Abra o e-mail e toque no link: o sistema vai pedir a nova senha (mínimo 12 caracteres, com letra e número)."}
+$("l_e").className="lerr lok";$("l_e").textContent="Se esse e-mail estiver cadastrado na sua conta, o link de recuperação foi enviado. Abra o e-mail: toque no link OU digite aqui o código de 6 dígitos que chegou junto — o sistema vai pedir a nova senha (mínimo 12 caracteres, com letra e número).";
+/* v124.2: oferece o código logo depois de pedir o link (o código chega no mesmo e-mail); cancelar mantém o caminho do link, e o botão "Validar código do e-mail" continua disponível depois. */
+var _cod=await window.ccPerguntar("Código de recuperação","Digite o código de 6 dígitos que chegou no e-mail (também dá para tocar no link do e-mail). Se ainda não chegou, cancele e toque em \"Validar código do e-mail\" quando chegar:","",{tipo:"text"});
+if(_cod!=null){await validarCodigoRecuperacao(em,_cod)}}
 catch(x){$("l_e").textContent="Não foi possível enviar o link. Confira o e-mail ou peça ao administrador."}
 bt.disabled=false};
+/* v124.2: validar o código de 6 dígitos sem pedir outro link (cada novo pedido
+   invalida o código anterior — por isso este botão NÃO reenvia e-mail). */
+$("l_fc").onclick=async function(){
+var em=await window.ccPerguntar("Recuperar senha","Digite o e-mail cadastrado na sua conta (o e-mail de verdade, não o usuário):","",{tipo:"email"});
+if(!em)return;em=em.trim();if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(em)){$("l_e").className="lerr";$("l_e").textContent="E-mail inválido. Digite o e-mail completo.";return}
+if(!SB)return;
+var cod=await window.ccPerguntar("Código de recuperação","Digite o código de 6 dígitos que chegou no e-mail (também dá para tocar no link do e-mail):","",{tipo:"text"});
+if(cod==null)return;
+await validarCodigoRecuperacao(em,cod)};
 $("bso").onclick=async function(){if(await window.ccConfirmar("Sair do sistema?"))sair("")};
 function abrirSenha(f){forcaSenha=!!f;$("p_1").value="";$("p_2").value="";$("p_e").textContent="";$("p_c").hidden=!!f;
 $("dpt").textContent=f?"Defina sua nova senha":"Trocar senha";
@@ -6891,13 +6929,13 @@ async function rodarSuiteV123_2(){
      return esperado(locOk&&contOk&&clasOk&&perguntas.length===3,"loc="+it0.loc+", cont="+contOk+", clas="+it0.rtClassificacao+", perguntas="+JSON.stringify(perguntas));
    }finally{window.ccPerguntar=pg0}
  });
- await caso("Recuperação v123.2: 'esqueci a senha' pede o e-mail no diálogo próprio (tipo email, sem pré-preencher)",async function(){
+ await caso("Recuperação v124.2: 'esqueci a senha' pede o e-mail (tipo email, sem pré-preencher) e oferece o código em seguida",async function(){
    var pg0=window.ccPerguntar,perguntas=[];
-   window.ccPerguntar=async function(t,m,v,o){perguntas.push({t:t,v:v,o:o&&o.tipo});return "teste123@exemplo.com"};
+   window.ccPerguntar=async function(t,m,v,o){perguntas.push({t:t,v:v,o:o&&o.tipo});return perguntas.length===1?"teste123@exemplo.com":null};
    var SB0=SB;SB={auth:{resetPasswordForEmail:async function(){return{error:null}}}};
    try{
      $("l_fr").click();await W(200);
-     return esperado(perguntas.length===1&&perguntas[0].v===""&&perguntas[0].o==="email"&&/Se esse e-mail estiver cadastrado/.test($("l_e").textContent),
+     return esperado(perguntas.length===2&&perguntas[0].v===""&&perguntas[0].o==="email"&&perguntas[1].t==="Código de recuperação"&&/Se esse e-mail estiver cadastrado/.test($("l_e").textContent),
        "perguntas="+JSON.stringify(perguntas)+", l_e="+$("l_e").textContent);
    }finally{window.ccPerguntar=pg0;SB=SB0}
  });
@@ -10737,10 +10775,10 @@ async function rodarSuiteV123_1(){
 }
 
 async function rodarSuiteV124_1(){
- await caso("Recuperação v124.1: cliente Supabase criado com flowType pkce",async function(){
-   var all="";document.querySelectorAll("script").forEach(function(s){all+=s.textContent||""});
-   var i=all.indexOf('createClient(SUPABASE_URL,SUPABASE_KEY,{auth:{flowType:"pkce"}})');
-   return esperado(i>-1,"createClient pkce="+(i>-1));
+ await caso("Recuperação v124.2: cliente Supabase criado SEM flowType pkce (implícito — PKCE revertido)",async function(){
+   var src=String(window.initSync||"");
+   var ok=src.indexOf("createClient(SUPABASE_URL,SUPABASE_KEY)")>-1&&src.indexOf("flowType")<0;
+   return esperado(ok,"cliente implícito="+(src.indexOf("createClient(SUPABASE_URL,SUPABASE_KEY)")>-1)+", sem flowType="+(src.indexOf("flowType")<0));
  });
  await caso("Recuperação v124.1: code PKCE válido abre o diálogo de troca",async function(){
    if(typeof window.tratarLinkRecuperacao!=="function")return "tratarLinkRecuperacao não existe";
@@ -10792,6 +10830,60 @@ async function rodarSuiteV124_1(){
    var srcH=String(window.tratarLinkRecuperacao||"");
    var ok=src.indexOf("tratarLinkRecuperacao(_rc)")>-1&&srcH.indexOf("exchangeCodeForSession")>-1&&srcH.indexOf("Link de recuperação inválido ou expirado")>-1;
    return esperado(ok,"initSync chama helper="+(src.indexOf("tratarLinkRecuperacao(_rc)")>-1)+", helper troca code="+(srcH.indexOf("exchangeCodeForSession")>-1));
+ });
+}
+
+async function rodarSuiteV124_2(){
+ await caso("Recuperação v124.2: código válido abre o diálogo de troca",async function(){
+   if(typeof window.validarCodigoRecuperacao!=="function")return "validarCodigoRecuperacao não existe";
+   var SB0=SB,entrar0=entrar,em0=emRecuperacao;
+   var entrou=false;
+   SB={auth:{verifyOtp:async function(o){return{data:{session:{user:{id:"u1"}},user:{id:"u1"}},error:null}}}};
+   entrar=async function(){entrou=true};
+   try{
+     emRecuperacao=false;forcaSenha=false;try{$("dp").close()}catch(e){}
+     var r=await window.validarCodigoRecuperacao("teste@exemplo.com","123456");
+     /* v124.2: sem W(100) aqui — o diálogo abre de forma síncrona no retorno do helper; esperar 100 ms deixava a asserção exposta a um evento close do próprio diálogo (o listener de close chama sair() quando forcaSenha=true), que no autoteste completo disparava ~10-80 ms após o showModal e anulava a sessão antes da asserção, em cascata para as suites seguintes. */
+     return esperado(r==="ok"&&entrou===true&&emRecuperacao===true&&$("dp").open===true,"r="+r+", entrou="+entrou+", flag="+emRecuperacao+", dp.open="+$("dp").open);
+   }finally{SB=SB0;entrar=entrar0;emRecuperacao=em0;forcaSenha=false;try{$("dp").close()}catch(e){}}
+ });
+ await caso("Recuperação v124.2: código inválido mostra erro e não abre o diálogo",async function(){
+   if(typeof window.validarCodigoRecuperacao!=="function")return "validarCodigoRecuperacao não existe";
+   var SB0=SB,em0=emRecuperacao;
+   SB={auth:{verifyOtp:async function(o){return{data:{session:null},error:{message:"Token has expired or is invalid"}}}}};
+   try{
+     emRecuperacao=false;forcaSenha=false;try{$("dp").close()}catch(e){}
+     $("l_e").textContent="";
+     var r=await window.validarCodigoRecuperacao("teste@exemplo.com","000000");
+     return esperado(r==="erro"&&$("l_e").textContent.indexOf("Código inválido ou expirado")>-1&&$("dp").open===false&&emRecuperacao===false,"r="+r+", l_e="+$("l_e").textContent+", dp.open="+$("dp").open+", flag="+emRecuperacao);
+   }finally{SB=SB0;emRecuperacao=em0;forcaSenha=false;$("l_e").textContent="";try{$("dp").close()}catch(e){}}
+ });
+ await caso("Recuperação v124.2: link implícito válido continua abrindo a troca (fallback preservado)",async function(){
+   var src=String(window.initSync||"");
+   var okListener=src.indexOf('ev==="PASSWORD_RECOVERY"){emRecuperacao=true')>-1&&src.indexOf("abrirSenha(true)")>-1;
+   var okSemPkce=src.indexOf("flowType")<0;
+   return esperado(okListener&&okSemPkce,"listener PASSWORD_RECOVERY="+okListener+", sem pkce="+okSemPkce);
+ });
+ await caso("Recuperação v124.2: hash forjado #type=recovery NÃO abre o diálogo (RT1)",async function(){
+   if(typeof window.tratarLinkRecuperacao!=="function")return "tratarLinkRecuperacao não existe";
+   var SB0=SB,em0=emRecuperacao;
+   SB={auth:{exchangeCodeForSession:async function(c){throw new Error("não devia trocar sem code")},getSession:async function(){return{data:{session:null}}}}};
+   try{
+     emRecuperacao=false;forcaSenha=false;try{$("dp").close()}catch(e){}
+     var r=await window.tratarLinkRecuperacao({code:"",erro:"",recHash:true});
+     return esperado(r==="erro"&&$("dp").open===false&&emRecuperacao===false,"r="+r+", dp.open="+$("dp").open+", flag="+emRecuperacao);
+   }finally{SB=SB0;emRecuperacao=em0;forcaSenha=false;try{$("dp").close()}catch(e){}}
+ });
+ await caso("Recuperação v124.2: link PKCE/expirado continua mostrando a mensagem de erro",async function(){
+   if(typeof window.tratarLinkRecuperacao!=="function")return "tratarLinkRecuperacao não existe";
+   var SB0=SB,em0=emRecuperacao;
+   SB={auth:{exchangeCodeForSession:async function(c){return{data:{session:null},error:{message:"invalid flow state, flow state has expired"}}},getSession:async function(){return{data:{session:null}}}}};
+   try{
+     emRecuperacao=false;forcaSenha=false;try{$("dp").close()}catch(e){}
+     $("l_e").textContent="";
+     var r=await window.tratarLinkRecuperacao({code:"codigo-expirado",erro:"",recHash:false});
+     return esperado(r==="erro"&&$("l_e").textContent.indexOf("Link de recuperação inválido ou expirado")>-1&&$("dp").open===false&&emRecuperacao===false,"r="+r+", l_e="+$("l_e").textContent+", dp.open="+$("dp").open+", flag="+emRecuperacao);
+   }finally{SB=SB0;emRecuperacao=em0;forcaSenha=false;$("l_e").textContent="";try{$("dp").close()}catch(e){}}
  });
 }
 
@@ -11136,6 +11228,7 @@ await rodarSuiteV121();
   await rodarSuiteV123();
   await rodarSuiteV123_1();
   await rodarSuiteV124_1();
+  await rodarSuiteV124_2();
   await rodarSuiteV123_2();
   await rodarSuiteR2();
   await rodarSuiteV124();
@@ -11149,7 +11242,7 @@ await rodarSuiteV121();
 function mostra(){var ok=R.filter(function(r){return r.ok}).length,d=document.createElement("div");d.id="tst";
  d.style.cssText="position:fixed;inset:0;z-index:2147483646;background:rgba(5,10,20,.55);display:flex;align-items:flex-start;justify-content:center;overflow:auto;padding:24px 12px";
  d.innerHTML="<div style='background:var(--card,#fff);color:var(--tx,#0e1a2b);border-radius:18px;max-width:640px;width:100%;padding:20px;box-shadow:0 20px 50px rgba(0,0,0,.4)'>"+
- "<h2 style='margin:0 0 4px'>Autoteste do ChapaControl · v124.1</h2><div class='hint' style='margin-bottom:12px'>Dados de exemplo e servidor simulado. Nada foi gravado no estoque real.</div>"+
+ "<h2 style='margin:0 0 4px'>Autoteste do ChapaControl · v124.2</h2><div class='hint' style='margin-bottom:12px'>Dados de exemplo e servidor simulado. Nada foi gravado no estoque real.</div>"+
  "<div style='font-size:22px;font-weight:800;margin-bottom:12px;color:"+(ok===R.length?"var(--ok,#0b7a4b)":"var(--wr,#b42318)")+"'>"+ok+" de "+R.length+" testes passaram</div>"+
  R.map(function(r){return"<div style='display:flex;gap:10px;align-items:flex-start;padding:8px 0;border-top:1px solid var(--bd,#e2e7ef)'><span class='tag "+(r.ok?"ok":"lo")+"' style='flex:none'>"+(r.ok?"OK":"FALHOU")+"</span><div><b>"+es(r.n)+"</b>"+(r.det?"<div class='sub2'>"+es(r.det)+"</div>":"")+"</div></div>"}).join("")+
  "<div class='da' style='margin-top:14px'><button class='btn' type='button' onclick='this.closest(\"#tst\").remove()'>Fechar</button></div></div>";
